@@ -1,53 +1,60 @@
-# ============================================================
-# سرویس Speech
-# ============================================================
+from .providers import AvalAISpeechProvider,GeminiSpeechProvider
+try:
+    from .providers.vosk import VoskProvider
+except ImportError:
+    VoskProvider = None
 
 from config import get_config
 from utils.logger import logger
 
+
 class SpeechService:
-    """سرویس Speech — Interface ثابت"""
+    """سرویس Speech با منطق Fallback (Cloud → Local)"""
 
     def __init__(self):
         self.config = get_config()
         self.enabled = self.config.SPEECH_ENABLED
-        self.provider = self._create_provider()
 
-    def _create_provider(self):
+        self.cloud_provider = self._create_cloud_provider()
+        self.local_provider = VoskProvider() if VoskProvider else None
+
+    def _create_cloud_provider(self):
         if not self.enabled:
             logger.warning("⚠️ Speech غیرفعاله")
             return None
 
         provider_name = self.config.SPEECH_PROVIDER
-
         if provider_name == 'avalai':
-            from .providers.avalai import AvalAISpeechProvider
             return AvalAISpeechProvider()
-
         elif provider_name == 'gemini':
-            from .providers.gemini import GeminiSpeechProvider
             return GeminiSpeechProvider()
-
-        elif provider_name == 'local':
-            from .providers.local import LocalSpeechProvider
-            return LocalSpeechProvider()
-
         else:
             logger.error(f"❌ Provider ناشناخته: {provider_name}")
             return None
 
     def transcribe(self, audio_path):
-        if not self.provider or not self.provider.is_available():
-            return None
-        return self.provider.transcribe(audio_path)
+        """تبدیل صوت به متن: اول ابری، اگر نشد محلی"""
 
-    def analyze_emotion(self, audio_path):
-        if not self.provider or not self.provider.is_available():
-            return None
-        return self.provider.analyze_emotion(audio_path)
+        # ۱. اولویت با ابری (اگر API Key هست)
+        if self.cloud_provider and self.cloud_provider.is_available():
+            logger.info("☁️ استفاده از سرویس ابری (Whisper)...")
+            result = self.cloud_provider.transcribe(audio_path)
+            if result:
+                return result
+            logger.warning("⚠️ سرویس ابری جواب نداد، می‌رویم سراغ Vosk...")
+
+        # ۲. اگر ابری نیست یا خطا داد → Vosk
+        if self.local_provider and self.local_provider.is_available():
+            logger.info("💻 استفاده از مدل محلی (Vosk)...")
+            return self.local_provider.transcribe(audio_path)
+
+        logger.error("❌ هیچ سرویس تبدیلی در دسترس نیست.")
+        return None
 
     def is_available(self):
-        return self.provider is not None and self.provider.is_available()
+        cloud_ok = self.cloud_provider and self.cloud_provider.is_available()
+        local_ok = self.local_provider and self.local_provider.is_available()
+        return cloud_ok or local_ok
 
 
 _speech_service = None
